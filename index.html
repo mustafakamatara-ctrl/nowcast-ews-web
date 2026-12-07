@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hyper-Local Severe Weather Nowcasting & Live Early Warning System</title>
+  <link rel="stylesheet" href="styles.css?v=3" />
+</head>
+<body>
+  <canvas id="ambientCanvas"></canvas>
+
+  <div class="app-shell">
+    <!-- Top Header & Controls -->
+    <header class="topbar">
+      <div class="brand-block">
+        <h1>
+          <span class="live-dot"></span>
+          AI-Driven Hyper-Local Early Warning System
+          <span id="backendPill" class="backend-pill">Backend Connecting...</span>
+        </h1>
+        <p class="brand-subtitle">
+          Live Weather Telemetry + RainViewer Doppler Radar + 0–3 h Nowcasting • 64×64 km Domain • Dept. of CSE (Data Science), BLDEA CET Vijayapur
+        </p>
+      </div>
+
+      <div class="controls-bar">
+        <div class="control-group">
+          <label for="dataSourceSelect">Input Feed</label>
+          <select id="dataSourceSelect">
+            <option value="live">Live Weather Report (API)</option>
+            <option value="synthetic">Synthetic Storm Replay</option>
+          </select>
+        </div>
+
+        <div class="control-group">
+          <label for="modelSelect">Nowcast Model</label>
+          <select id="modelSelect">
+            <option value="advection">Advection (Optical-Flow)</option>
+            <option value="convlstm">ConvLSTM (Browser Emulation)</option>
+            <option value="persistence">Persistence Baseline</option>
+          </select>
+        </div>
+
+        <div class="control-group" id="seedGroup" style="display:none;">
+          <label for="seedInput">Storm Seed</label>
+          <input id="seedInput" type="number" min="1" max="9999" value="10" style="width: 82px;" />
+        </div>
+
+        <div class="control-group">
+          <label for="horizonSelect">Risk Horizon</label>
+          <select id="horizonSelect">
+            <option value="6">Next 60 min (+1h)</option>
+            <option value="12">Next 120 min (+2h)</option>
+            <option value="18">Next 180 min (+3h)</option>
+          </select>
+        </div>
+
+        <button id="stressTestBtn" class="btn btn-warn" title="Overlay simulated severe storm cells onto live wind & CAPE telemetry">Storm Stress Test: OFF</button>
+        <button id="refreshLiveBtn" class="btn btn-primary">Refresh Live Feed</button>
+      </div>
+    </header>
+
+    <!-- Live Weather Location Search + Telemetry Strip -->
+    <section class="live-banner">
+      <div class="location-row">
+        <div class="city-search-wrap">
+          <input id="citySearchInput" type="text" placeholder="Search any city or area worldwide (e.g. Bandra, Seattle, Tokyo)..." style="width: 265px;" />
+          <button id="citySearchBtn" class="btn">Search</button>
+          <div id="searchDropdown" class="search-dropdown"></div>
+        </div>
+
+        <div class="city-presets" id="cityPresets">
+          <button class="city-chip active" data-city="Vijayapur" data-lat="16.8302" data-lon="75.7100">Vijayapur (BLDEA)</button>
+          <button class="city-chip" data-city="Bengaluru" data-lat="12.9716" data-lon="77.5946">Bengaluru</button>
+          <button class="city-chip" data-city="Mumbai" data-lat="19.0760" data-lon="72.8777">Mumbai</button>
+          <button class="city-chip" data-city="New Delhi" data-lat="28.6139" data-lon="77.2090">New Delhi</button>
+          <button class="city-chip" data-city="London" data-lat="51.5072" data-lon="-0.1276">London</button>
+          <button class="city-chip" data-city="Miami" data-lat="25.7617" data-lon="-80.1918">Miami</button>
+          <button class="city-chip" data-city="Tokyo" data-lat="35.6762" data-lon="139.6503">Tokyo</button>
+        </div>
+      </div>
+
+      <div class="live-metrics-strip">
+        <div class="live-stat">
+          <div class="live-stat-label">Active Station</div>
+          <div class="live-stat-val" id="liveCityVal">Vijayapur</div>
+          <div class="live-stat-sub" id="liveTimeVal">Syncing...</div>
+        </div>
+        <div class="live-stat">
+          <div class="live-stat-label">Condition</div>
+          <div class="live-stat-val" id="liveCondVal">--</div>
+          <div class="live-stat-sub" id="liveCloudVal">Cloud: --%</div>
+        </div>
+        <div class="live-stat">
+          <div class="live-stat-label">Temperature</div>
+          <div class="live-stat-val" id="liveTempVal">-- °C</div>
+          <div class="live-stat-sub" id="liveFeelsVal">Feels -- °C</div>
+        </div>
+        <div class="live-stat">
+          <div class="live-stat-label">Live Rain / Precip</div>
+          <div class="live-stat-val" id="livePrecipVal">-- mm</div>
+          <div class="live-stat-sub" id="liveRhVal">RH: --%</div>
+        </div>
+        <div class="live-stat">
+          <div class="live-stat-label">Wind & Direction</div>
+          <div class="live-stat-val" id="liveWindVal">-- km/h</div>
+          <div class="live-stat-sub" id="liveGustVal">Gusts: -- km/h</div>
+        </div>
+        <div class="live-stat">
+          <div class="live-stat-label">Surface Pressure</div>
+          <div class="live-stat-val" id="livePressVal">-- hPa</div>
+          <div class="live-stat-sub" id="liveCoordsVal">16.83°N, 75.71°E</div>
+        </div>
+        <div class="live-stat">
+          <div class="live-stat-label">Convective CAPE</div>
+          <div class="live-stat-val" id="liveCapeVal">-- J/kg</div>
+          <div class="live-stat-sub" id="liveSourceTag">Open-Meteo API</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live High-Rain & Multi-Parameter Early Warning Banner -->
+    <section id="warningBanner" class="warning-banner sev-clear">
+      <div class="warning-left">
+        <span id="warningSevBadge" class="badge badge-none">NORMAL CONDITIONS</span>
+        <span id="warningHeadline" class="warning-headline">Monitoring live rainfall, wind gusts, CAPE, and ward risk thresholds...</span>
+      </div>
+      <div id="warningTriggers" class="warning-triggers"></div>
+    </section>
+
+    <!-- Global Interactive Map + Live Searched Location HD Satellite View -->
+    <section class="global-location-grid">
+      <div class="card">
+        <div class="card-header" style="flex-wrap:wrap;">
+          <div>
+            <h2 class="card-title">Global Interactive Weather &amp; Nowcasting Map</h2>
+            <span class="card-sub">Click anywhere on Earth or on a pulsing city beacon to load live weather &amp; nowcast</span>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button id="globalRadarToggleBtn" class="btn btn-primary">RainViewer Global Layer: ON</button>
+            <button id="refreshGlobalBtn" class="btn">Sync Global</button>
+          </div>
+        </div>
+        <div class="global-map-wrap" id="globalMapWrap">
+          <canvas id="globalMapCanvas" width="1024" height="512"></canvas>
+          <div id="globalMapTooltip" class="map-tooltip"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" id="locSatTitle">Live Location Satellite View — Vijayapur</h2>
+            <span class="card-sub" id="locSatSub">HD ESRI World Imagery (z=10) + Live Weather Overlay</span>
+          </div>
+        </div>
+        <div class="location-sat-wrap">
+          <canvas id="locationSatCanvas" width="640" height="400"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="liveTab">HD Nowcast & Ward Alerts</button>
+      <button class="tab-btn" data-tab="radarMapTab">Live Regional Doppler Radar & 12h Forecast</button>
+      <button class="tab-btn" data-tab="evalTab">Model Verification (CSI / POD / FAR)</button>
+      <button class="tab-btn" data-tab="archTab">Pipeline & Backend API</button>
+    </nav>
+
+    <!-- TAB 1: HD NOWCAST & WARD ALERTS -->
+    <section id="liveTab" class="tab-panel active">
+      <div class="dashboard-grid">
+        <!-- Left Column: High-Res Animated Radar Frames + 64-Ward Risk Grid -->
+        <div class="left-col">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">HD Doppler Reflectivity & 0–3h Animated Nowcast</h2>
+              <span id="radarMeta" class="card-sub">320×320 Smooth Upsampled | 64×64 km</span>
+            </div>
+
+            <div class="radar-triple">
+              <div class="radar-box">
+                <div class="radar-box-header">
+                  <span>Last Observed (t = 0)</span>
+                  <span id="obsMaxDbz">-- dBZ</span>
+                </div>
+                <div class="radar-canvas-wrap">
+                  <canvas id="canvasObs" width="320" height="320" class="hd-radar"></canvas>
+                </div>
+              </div>
+
+              <div class="radar-box">
+                <div class="radar-box-header">
+                  <span id="fcTitle">Forecast (+60 min)</span>
+                  <span id="fcMaxDbz">-- dBZ</span>
+                </div>
+                <div class="radar-canvas-wrap">
+                  <canvas id="canvasFc" width="320" height="320" class="hd-radar"></canvas>
+                </div>
+              </div>
+
+              <div class="radar-box">
+                <div class="radar-box-header">
+                  <span id="truthTitle">Projected / Truth (+60 min)</span>
+                  <span id="truthMaxDbz">-- dBZ</span>
+                </div>
+                <div class="radar-canvas-wrap">
+                  <canvas id="canvasTruth" width="320" height="320" class="hd-radar"></canvas>
+                </div>
+              </div>
+            </div>
+
+            <div class="colorbar-row">
+              <span>0 dBZ (Clear)</span>
+              <div class="colorbar" id="dbzColorbar"></div>
+              <span>65 dBZ (Extreme)</span>
+            </div>
+
+            <!-- Timeline Controls -->
+            <div class="timeline-bar">
+              <div class="timeline-top">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <button id="playBtn" class="btn btn-primary">⏸ Pause Loop</button>
+                  <button id="prevStepBtn" class="btn">−10m</button>
+                  <button id="nextStepBtn" class="btn">+10m</button>
+                </div>
+                <span id="leadReadout" class="time-readout">Lead Time: +60 min (Frame 6 / 18)</span>
+              </div>
+              <input id="leadSlider" type="range" min="0" max="17" value="5" />
+              <div class="lead-pills" id="leadPills">
+                <button class="lead-pill" data-idx="0">+10m</button>
+                <button class="lead-pill" data-idx="2">+30m</button>
+                <button class="lead-pill active" data-idx="5">+60m</button>
+                <button class="lead-pill" data-idx="8">+90m</button>
+                <button class="lead-pill" data-idx="11">+120m</button>
+                <button class="lead-pill" data-idx="14">+150m</button>
+                <button class="lead-pill" data-idx="17">+180m</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 64-Ward Impact Map & Ward List -->
+          <div class="card" style="margin-top: 16px;">
+            <div class="card-header">
+              <h2 class="card-title">Hyper-Local 64-Ward Risk Map (8×8 Grid, 8 km² / Ward)</h2>
+              <span class="card-sub" id="wardMapSub">Click any ward tile or row to inspect</span>
+            </div>
+
+            <div class="ward-section">
+              <div class="ward-map-wrap">
+                <div class="radar-canvas-wrap" style="max-width: 300px;">
+                  <canvas id="canvasRisk" width="320" height="320" class="hd-radar"></canvas>
+                </div>
+                <div class="ward-legend">
+                  <span>0% Clear</span>
+                  <span>20% Adv</span>
+                  <span>45% Watch</span>
+                  <span>70%+ Severe</span>
+                </div>
+              </div>
+
+              <div class="ward-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ward</th>
+                      <th>Area</th>
+                      <th>Peak dBZ</th>
+                      <th>Rain</th>
+                      <th>Risk</th>
+                      <th>Level</th>
+                    </tr>
+                  </thead>
+                  <tbody id="wardTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Active Ward Alert & Backend Dispatch Log -->
+        <aside class="right-col">
+          <div class="card" id="alertCard">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title" id="wardHeading">Ward #-- Alert Bulletin</h2>
+                <span class="card-sub" id="wardSub">Click map to select ward</span>
+              </div>
+              <span id="wardLevelBadge" class="badge badge-none">No Threat</span>
+            </div>
+
+            <div class="kpi-row">
+              <div class="kpi-box">
+                <div class="kpi-label">Ward Risk Score</div>
+                <div class="kpi-value" id="kpiRisk">--%</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Forecast Confidence</div>
+                <div class="kpi-value" id="kpiConfidence">--%</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Peak Reflectivity</div>
+                <div class="kpi-value" id="kpiDbz">-- dBZ</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Marshall-Palmer Rain</div>
+                <div class="kpi-value" id="kpiRain">-- mm/h</div>
+              </div>
+            </div>
+
+            <div style="font-size:0.72rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; font-weight:600;">
+              Severe Weather Hazard Flags
+            </div>
+            <div class="hazard-pills" id="hazardPills">
+              <span class="hazard-pill" data-flag="heavyRain">Heavy Rain</span>
+              <span class="hazard-pill" data-flag="flashFlood">Flash Flood</span>
+              <span class="hazard-pill" data-flag="lightning">Lightning</span>
+              <span class="hazard-pill" data-flag="gusts">Damaging Gusts</span>
+              <span class="hazard-pill" data-flag="hail">Hail</span>
+            </div>
+
+            <div style="font-size:0.72rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; font-weight:600;">
+              Risk Contribution Breakdown
+            </div>
+            <div class="risk-breakdown" id="riskBreakdown"></div>
+
+            <div class="alert-console" id="alertConsole">Generating bulletin...</div>
+
+            <div style="margin-top: 10px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <button id="dispatchAlertBtn" class="btn btn-primary" style="width:100%; justify-content:center;">
+                Dispatch Ward Alert to Backend Log
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Domain Summary & Backend Alert Log</h2>
+              <span class="card-sub" id="seedTag">Live Weather Mode</span>
+            </div>
+
+            <div class="level-counts" id="levelCounts"></div>
+
+            <div style="margin-top: 12px; font-size:0.72rem; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.05em; font-weight:600;">
+              Recent Backend Dispatches (GET /api/alerts/log)
+            </div>
+            <div class="ward-table-wrap" style="max-height: 165px; margin-top:6px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Location / Ward</th>
+                    <th>Risk</th>
+                    <th>Level</th>
+                  </tr>
+                </thead>
+                <tbody id="alertLogBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE REGIONAL DOPPLER RADAR + 12H FORECAST -->
+    <section id="radarMapTab" class="tab-panel">
+      <div class="live-radar-grid">
+        <div class="card">
+          <div class="card-header" style="flex-wrap:wrap;">
+            <div>
+              <h2 class="card-title">Live Regional Satellite / RainViewer Radar Mosaic</h2>
+              <span class="card-sub" id="rvTimeLabel">Loading live satellite &amp; RainViewer frames...</span>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <select id="rvBasemapSelect" title="Map Basemap Style">
+                <option value="satellite" selected>HD Satellite + Labels</option>
+                <option value="basemap">Dark Radar Map</option>
+              </select>
+              <select id="rvZoomSelect" title="Zoom Level">
+                <option value="6">Regional (z=6)</option>
+                <option value="7" selected>District (z=7)</option>
+                <option value="8">City HD (z=8)</option>
+              </select>
+              <button id="rvPlayBtn" class="btn btn-primary">⏸ Animate</button>
+              <button id="rvRefreshBtn" class="btn">Reload Tiles</button>
+            </div>
+          </div>
+
+          <div class="satellite-wrap" style="max-width: 640px;">
+            <canvas id="liveTileCanvas" width="768" height="768"></canvas>
+          </div>
+
+          <div class="timeline-bar" style="margin-top: 12px;">
+            <div class="timeline-top">
+              <span class="card-sub" id="rvSubNote">Past 2h RainViewer HD Radar + Live Regional Wind Field</span>
+              <span id="rvFrameCounter" class="time-readout">Frame -- / --</span>
+            </div>
+            <input id="rvSlider" type="range" min="0" max="12" value="12" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Live 12-Hour Precipitation & CAPE Outlook</h2>
+              <span class="card-sub" id="hourlySub">Open-Meteo Hourly Model</span>
+            </div>
+          </div>
+
+          <div class="chart-wrap">
+            <canvas id="hourlyChart" width="560" height="230"></canvas>
+          </div>
+
+          <div class="ward-table-wrap" style="max-height: 280px; margin-top: 14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Hour</th>
+                  <th>Temp</th>
+                  <th>Rain</th>
+                  <th>Prob</th>
+                  <th>CAPE</th>
+                  <th>Wind</th>
+                </tr>
+              </thead>
+              <tbody id="hourlyTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: MODEL VERIFICATION -->
+    <section id="evalTab" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Model Verification: Persistence vs Advection vs ConvLSTM</h2>
+            <span class="card-sub" id="evalSubtitle">Held-out synthetic test split (Seed 3, N=24 storms)</span>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="evalMetricSelect">
+              <option value="csi">CSI (Critical Success Index)</option>
+              <option value="pod">POD (Probability of Detection)</option>
+              <option value="far">FAR (False Alarm Ratio)</option>
+              <option value="mae">MAE (dBZ)</option>
+              <option value="rmse">RMSE (dBZ)</option>
+            </select>
+            <select id="evalThrSelect">
+              <option value="20">20 dBZ (Light)</option>
+              <option value="35" selected>35 dBZ (Moderate-Heavy)</option>
+              <option value="45">45 dBZ (Severe)</option>
+            </select>
+            <button id="downloadCsvBtn" class="btn">Download metrics.csv</button>
+          </div>
+        </div>
+
+        <div class="eval-grid">
+          <div class="chart-wrap">
+            <canvas id="evalChart" width="680" height="320"></canvas>
+          </div>
+
+          <div class="ward-table-wrap" style="max-height: 350px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Threshold</th>
+                  <th>Lead</th>
+                  <th>POD</th>
+                  <th>FAR</th>
+                  <th>CSI</th>
+                  <th>MAE</th>
+                </tr>
+              </thead>
+              <tbody id="evalTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PIPELINE & BACKEND API -->
+    <section id="archTab" class="tab-panel">
+      <div class="arch-grid">
+        <div class="card">
+          <h3 class="card-title">1. Backend REST API Endpoints</h3>
+          <p class="brand-subtitle" style="line-height:1.55;">
+            Powered by the local HTTP backend server (`server.ps1`), proxying & caching Open-Meteo weather telemetry, RainViewer live radar tiles, and persisting ward alert dispatches.
+          </p>
+          <div class="formula-box">
+            GET /api/health<br/>
+            GET /api/geocode?q=Mumbai<br/>
+            GET /api/weather/live?lat=16.83&amp;lon=75.71<br/>
+            GET /api/radar/meta &amp; /api/radar/tile<br/>
+            GET|POST /api/alerts/log
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">2. Rain Rate & Ward Risk Formula</h3>
+          <p class="brand-subtitle" style="line-height:1.55;">
+            Reflectivity is converted to rainfall rate via Marshall–Palmer Z–R relation, then fused with lightning proxy, atmospheric CAPE, and ward vulnerability.
+          </p>
+          <div class="formula-box">Z = 200 · R^1.6  ⇒  R = (10^(dBZ/10) / 200)^(1/1.6)<br/>Risk = 0.35·Rain + 0.25·Refl + 0.20·Light + 0.10·CAPE + 0.10·Vuln</div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">3. HD Upsampling & Optical Flow</h3>
+          <p class="brand-subtitle" style="line-height:1.55;">
+            64×64 km dBZ tensors are smoothly bilinear-upsampled to 320×320 HD radar canvases with live Doppler sweep, wind tracer particles, and 2D FFT phase-correlation motion vectors.
+          </p>
+          <div class="formula-box">64×64 (1 km/px) → 320×320 HD Doppler Scope + 8×8 Ward Grid</div>
+        </div>
+      </div>
+
+      <div class="disclaimer">
+        <strong>Operational Disclaimer:</strong> Live weather telemetry is fetched from Open-Meteo and RainViewer; ward-level risk cut-offs (0.20 / 0.45 / 0.70) and vulnerability layers are illustrative and complement—not replace—official IMD warnings.
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="app.js?v=3"></script>
+</body>
+</html>

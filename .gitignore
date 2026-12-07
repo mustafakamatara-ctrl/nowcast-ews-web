@@ -1,0 +1,7 @@
+data/
+assets.js
+.wrangler/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
